@@ -2,6 +2,7 @@ import time
 import logfire 
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from app.config import settings 
+import random 
 
 BATCH_SIZE = 50 
 _GEMINI_DIM = 3072
@@ -47,4 +48,37 @@ def get_embeddings_dim() -> int :
 
 def embeed_batch(batch : list[str]) -> list[list[float]]:
     _init()
-    
+    if _model_type == 'gemini':
+        for attempt in range(4):
+            try:
+                return _active_model.embed_documents(batch)
+            except Exception as e:
+                err = str(e).lower()
+                is_rate_limit = any(x in err for x in ['rate','limit','429','quota','resource_exhausted'])
+                if is_rate_limit and attempt < 3:
+                    wait = random.uniform(0, 2**attempt)
+                    logfire.warning(f"Gemini rate limit hit — retrying in {wait}s "
+                        f"(attempt {attempt + 1}/4).")
+                    time.sleep(wait)
+                else:
+                    logfire.error(f"gemini embedding failed in {wait}s")
+                    raise 
+        raise RuntimeError("Gemini embedding failed after all the 4 attempts")
+    else:
+        return _active_model.encode(batch, show_progress_bar=False).tolist()
+
+def embed_query(query:str) -> list[float]:
+    _init()
+    if _model_type == 'gemini':
+        return _active_model.embed_query(query)
+    else:
+        return _active_model.encode([query], show_progress_bar=False)[0].tolist()
+
+def embed_texts(texts:list[str]) -> list[list[float]]:
+    _init()
+    all_embeddings : list[list[float]] = []
+    for i in range(0,len(texts),BATCH_SIZE):
+        batch = texts[i : i + BATCH_SIZE]
+        with logfire.span("Embed batch", model=_model_type, start=i, size=len(batch)):
+            all_embeddings.extend(embeed_batch(batch))
+    return all_embeddings
